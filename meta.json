@@ -1,6 +1,6 @@
 {
     "category": "General",
-    "changelog": "v1.3.8.12: Fixed unindexed regional releases from being deleted in startup sweep by verifying saved release languages in downloads.json before language checks. Preserved historical dateadded in movie.nfo.",
+    "changelog": "v1.3.8.13: Fixed junk 1TamilMV reply stickers (mikkanandri/.p.jpeg) overwriting identified movie posters; protected existing and DB-identified movies from poster injection and ID collisions; fixed Seedr JSON String-vs-Number crash and wishlist not_enough_space deadlock.",
     "description": "Native Downloads ecosystem for Jellyfin. Scrapes external forums for new media and integrates with Seedr and Torbox for downloading.",
     "guid": "a1b2c3d4-e5f6-7890-1234-567890abcdef",
     "imageUrl": "",
@@ -8,8 +8,8 @@
     "overview": "External media scraper and download manager. Integrates Seedr and Torbox.",
     "owner": "LAB Hermes",
     "targetAbi": "12.2.0.0",
-    "timestamp": "2026-11-24T19:25:00Z",
-    "version": "1.3.8.12",
+    "timestamp": "2026-12-03T00:25:00Z",
+    "version": "1.3.8.13",
     "status": "Active",
     "autoUpdate": false
 }

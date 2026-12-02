@@ -5,7 +5,7 @@
   
   **Automated media scraping, cloud downloading, and library injection for Jellyfin.**
   
-  [![Version](https://img.shields.io/badge/version-1.3.8.12-blue)](https://github.com/Mohdsuhailpgdi/JellyFetch/releases/latest)
+  [![Version](https://img.shields.io/badge/version-1.3.8.13-blue)](https://github.com/Mohdsuhailpgdi/JellyFetch/releases/latest)
   [![Jellyfin](https://img.shields.io/badge/Jellyfin-10.9.x--12.x-orange)](https://jellyfin.org)
   [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Docker-lightgrey)](https://github.com/Mohdsuhailpgdi/JellyFetch)
 </div>
@@ -17,10 +17,20 @@ This plugin is specifically optimized for Indian media consumers. The default sc
 
 ---
 
-## ✨ What's New in v1.3.8.12 — Unindexed Regional Release Protection & DateAdded Preservation
+## ✨ What's New in v1.3.8.13 — Poster & Identity Protection + Seedr Stability
+- **Stop Overriding Identified Posters**: Never downloads or injects `poster.jpg` for existing movies (`!isBrandNew`) or movies identified with TMDB/IMDb/TVDB IDs, letting Jellyfin keep your official or manually selected artwork cleanly.
+- **Forum Reply Sticker Filtering (`ScrapeTopicAsync` + Dimension Check)**: Rejects junk reply attachments (`mikkanandri.jpeg`, `.p.jpeg`, emoticons, avatars), ignores `og:image` tags originating from replies after the opening post (`</article>`), and validates portrait dimensions (`height > width`).
+- **Respect Jellyfin Database IDs**: Syncs `.strm` items' live `ProviderIds` (`Tmdb`, `Imdb`) from `ILibraryManager` so manually identified movies in Jellyfin are matched accurately and protected from startup sweep TMDB title collisions.
+- **Seedr JSON & Wishlist Hardening (`SeedrHelper.cs`)**: Fixed `The requested operation requires an element of type 'Number', but the target element has type 'String'` crash by adding safe numeric/string JSON parsers (`GetSafeInt`, `GetSafeLong`, `GetSafeDouble`); cleared stale non-protected Seedr folders automatically when `not_enough_space` occurs, checked wishlist `size` against `space_max`, and ensured failed Seedr jobs clean up orphaned wishlist entries.
+
+<details>
+<summary><b>📜 What's New in v1.3.8.12 — Unindexed Regional Release Protection & DateAdded Preservation</b></summary>
+
 - **Startup Sweep Saved Language Check**: Evaluates `downloads.json` (`options[0].languages`) before language evaluation during startup sweeps. Prevents unindexed or upcoming regional releases (e.g. *The Grandmaster*) without TMDB/OMDB matches from being prematurely deleted and re-scraped as brand-new movies on every run.
 - **Smart Cleanup Alignment**: Updated `ExecuteCleanupAsync` to only flag movies for deselected language removal when TMDB confirms an excluded original language or `downloads.json` contains no allowed languages.
 - **Historical DateAdded Preservation**: When re-verifying or scraping `.strm` files, preserves existing `<dateadded>` timestamps in `movie.nfo`, preventing releases from being repeatedly pushed to the front of "Recently Added in Movies".
+
+</details>
 
 <details>
 <summary><b>📜 What's New in v1.3.8.11 — Comprehensive Theater / HDTS & CAM Filter Hardening</b></summary>

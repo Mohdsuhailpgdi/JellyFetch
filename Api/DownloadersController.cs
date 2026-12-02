@@ -1254,6 +1254,7 @@ public class DownloadersController : ControllerBase
                         progress.Error = res.Error ?? "Unknown Seedr error.";
                         double finalSize = progress.SizeGb > 0 ? progress.SizeGb : magnetSize;
                         _ = DownloadHistoryManager.AddEntryAsync(new DownloadHistoryEntry { MovieName = progress.MovieName, SizeGb = finalSize, Provider = "Seedr", Status = "Failed", ErrorMessage = progress.Error });
+                        try { await seedrHelper.CleanupAsync(config.SeedrUsername, config.SeedrPassword, res.FolderId, magnetUri, System.Threading.CancellationToken.None); } catch { }
                         _activeDownloads.TryRemove(normalizedId, out _);
                     }
                 }
@@ -1277,6 +1278,13 @@ public class DownloadersController : ControllerBase
                     progress.Error = ex.Message;
                     double finalSize = progress.SizeGb > 0 ? progress.SizeGb : magnetSize;
                     _ = DownloadHistoryManager.AddEntryAsync(new DownloadHistoryEntry { MovieName = progress.MovieName, SizeGb = finalSize, Provider = "Seedr", Status = "Failed", ErrorMessage = ex.Message });
+                    try
+                    {
+                        using var cleanClient = new HttpClient();
+                        var cleanHelper = new SeedrHelper(cleanClient);
+                        await cleanHelper.CleanupAsync(config.SeedrUsername, config.SeedrPassword, progress.FolderId, magnetUri, System.Threading.CancellationToken.None);
+                    }
+                    catch { }
                     _activeDownloads.TryRemove(normalizedId, out _);
                 }
     }
