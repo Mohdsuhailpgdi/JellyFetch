@@ -37,11 +37,22 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
         public string ImdbId { get; set; } = string.Empty;
     }
 
+    public class StrmLibraryItemInfo
+    {
+        public string DirectoryPath { get; set; } = string.Empty;
+        public string TmdbId { get; set; } = string.Empty;
+        public string ImdbId { get; set; } = string.Empty;
+        public bool HasAnyProviderId { get; set; }
+    }
+
     public class RealLibraryMedia
     {
         public HashSet<string> Keys { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> TmdbIds { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> ImdbIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> StrmDirByTmdb { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> StrmDirByImdb { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, StrmLibraryItemInfo> StrmInfoByDir { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     public class JellyfinScraper
@@ -571,6 +582,32 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                                     result.ImdbIds.Add(iId);
                             }
                         }
+                        else if (!string.IsNullOrEmpty(item.Path))
+                        {
+                            var strmDir = Path.GetDirectoryName(item.Path);
+                            if (!string.IsNullOrEmpty(strmDir))
+                            {
+                                string tId = "";
+                                string iId = "";
+                                bool hasAnyPid = false;
+                                if (item.ProviderIds != null)
+                                {
+                                    item.ProviderIds.TryGetValue("Tmdb", out tId);
+                                    item.ProviderIds.TryGetValue("Imdb", out iId);
+                                    hasAnyPid = item.ProviderIds.Values.Any(v => !string.IsNullOrEmpty(v));
+                                }
+
+                                if (!string.IsNullOrEmpty(tId)) result.StrmDirByTmdb.TryAdd(tId, strmDir);
+                                if (!string.IsNullOrEmpty(iId)) result.StrmDirByImdb.TryAdd(iId, strmDir);
+                                result.StrmInfoByDir[strmDir] = new StrmLibraryItemInfo
+                                {
+                                    DirectoryPath = strmDir,
+                                    TmdbId = tId ?? "",
+                                    ImdbId = iId ?? "",
+                                    HasAnyProviderId = hasAnyPid
+                                };
+                            }
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -585,6 +622,59 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
         public HashSet<string> LoadRealLibraryMovieKeys(string downDir, Action<string, double> logger = null)
         {
             return LoadRealLibraryMedia(downDir, logger).Keys;
+        }
+
+        private static bool IsValidForumPosterUrl(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            string u = url.ToLowerInvariant();
+            if (u.StartsWith("data:")) return false;
+            string[] blocked = {
+                "default", "logo", "mikkanandri", "nanri", ".p.jpeg", ".p.jpg",
+                "/emoticons/", "/avatar", "thank", ".svg", "placeholder"
+            };
+            return !blocked.Any(b => u.Contains(b));
+        }
+
+        private static bool IsPortraitPosterImage(byte[] data)
+        {
+            if (data == null || data.Length < 24) return false;
+            int width = 0, height = 0;
+
+            // PNG signature: 89 50 4E 47
+            if (data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47)
+            {
+                width = (data[16] << 24) | (data[17] << 16) | (data[18] << 8) | data[19];
+                height = (data[20] << 24) | (data[21] << 16) | (data[22] << 8) | data[23];
+            }
+            // JPEG signature: FF D8
+            else if (data[0] == 0xFF && data[1] == 0xD8)
+            {
+                int i = 2;
+                while (i + 8 < data.Length)
+                {
+                    if (data[i] != 0xFF) { i++; continue; }
+                    byte marker = data[i + 1];
+                    if (marker == 0xFF) { i++; continue; }
+                    if (marker == 0xD9 || marker == 0xDA) break;
+                    if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC)
+                    {
+                        height = (data[i + 5] << 8) | data[i + 6];
+                        width = (data[i + 7] << 8) | data[i + 8];
+                        break;
+                    }
+                    int segLen = (data[i + 2] << 8) | data[i + 3];
+                    if (segLen < 2) break;
+                    i += 2 + segLen;
+                }
+            }
+
+            if (width > 0 && height > 0)
+            {
+                // Reject square forum stickers (e.g. 447x447, 225x225) and wide banners
+                return height > width && width >= 150 && height >= 200;
+            }
+            return true;
         }
 
         private async Task<(string Title, string Poster, List<ScrapedMagnetOption> Magnets)> ScrapeTopicAsync(string url, CancellationToken ct)
@@ -614,7 +704,17 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
             if (posterMatch.Success)
             {
                 string p = posterMatch.Groups[1].Value;
-                if (!p.ToLowerInvariant().Contains("default") && !p.ToLowerInvariant().Contains("logo")) poster = p;
+                if (IsValidForumPosterUrl(p))
+                {
+                    // Reject reply attachments: og:image must appear inside the opening post (<article>...</article>), not in comments
+                    int headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
+                    int firstArticleEnd = html.IndexOf("</article>", StringComparison.OrdinalIgnoreCase);
+                    int imgIdx = html.IndexOf(p, headEnd >= 0 ? headEnd : 0, StringComparison.OrdinalIgnoreCase);
+                    if (firstArticleEnd <= 0 || imgIdx < 0 || imgIdx < firstArticleEnd)
+                    {
+                        poster = p;
+                    }
+                }
             }
 
             var parsedMagnets = new List<(string uri, string dn, double xl_gb)>();
@@ -696,6 +796,9 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
 
             var allowedLangs = LoadAllowedLanguages();
             logger?.Invoke($"Active languages: {string.Join(", ", allowedLangs)}", 6);
+
+            // Load existing library items upfront so startup sweep and topic matching respect Jellyfin DB ProviderIds
+            var realLibrary = LoadRealLibraryMedia(downDir, logger);
             
             // Delete previously scraped movies that belong to deselected languages
             var dirs = Directory.GetDirectories(downDir);
@@ -719,8 +822,10 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                         }
                         catch { }
                     }
-                    bool isBlocked = IsBlocklisted(dFull, dBase, diskTmdbId, blocklist);
-                    var (langs, ok, _, _, origLangs) = await DetectLanguageAsync(dName, "", allowedLangs, dBase, dYear);
+                    realLibrary.StrmInfoByDir.TryGetValue(dir, out var jfStrmInfo);
+                    string? effectiveTmdbId = !string.IsNullOrEmpty(jfStrmInfo?.TmdbId) ? jfStrmInfo.TmdbId : diskTmdbId;
+                    bool isBlocked = IsBlocklisted(dFull, dBase, effectiveTmdbId, blocklist);
+                    var (langs, ok, searchTmdbId, _, origLangs) = await DetectLanguageAsync(dName, "", allowedLangs, dBase, dYear);
 
                     // Check downloads.json for release languages and CAM/HDTS prints
                     bool isCam = false;
@@ -753,16 +858,21 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                     bool isDeselectedLanguage = false;
                     if (allowedLangs.Count > 0)
                     {
+                        // Guard against TMDB title-search collisions overriding a manually identified movie in Jellyfin
+                        bool tmdbCollidedWithManualId = !string.IsNullOrEmpty(jfStrmInfo?.TmdbId) &&
+                                                        !string.IsNullOrEmpty(searchTmdbId) &&
+                                                        !string.Equals(jfStrmInfo.TmdbId, searchTmdbId, StringComparison.OrdinalIgnoreCase);
+
                         // 1. Strict TMDB Original Language Check: If TMDB identified original language(s) (e.g. Kannada),
-                        // and NONE are in allowedLangs, prune this dubbed release immediately.
-                        if (origLangs != null && origLangs.Count > 0)
+                        // and NONE are in allowedLangs, prune this dubbed release immediately (unless manual Jellyfin ID overrides search match).
+                        if (!tmdbCollidedWithManualId && origLangs != null && origLangs.Count > 0)
                         {
                             if (!origLangs.Any(allowedLangs.Contains))
                             {
                                 isDeselectedLanguage = true;
                             }
                         }
-                        // 2. Saved Release Language Check: If TMDB had no match (unindexed regional film),
+                        // 2. Saved Release Language Check: If TMDB had no match (or collided with manual ID),
                         // verify the scraped forum release languages saved in downloads.json.
                         else if (movieLangs.Count > 0)
                         {
@@ -772,7 +882,7 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                             }
                         }
                         // 3. Fallback: If neither TMDB nor downloads.json provided languages, rely on DetectLanguageAsync ok flag.
-                        else if (!ok)
+                        else if (!ok && !(jfStrmInfo?.HasAnyProviderId ?? false))
                         {
                             isDeselectedLanguage = true;
                         }
@@ -875,10 +985,7 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
             }
             
             int totalTasks = tasksList.Count;
-            logger?.Invoke($"Found {totalTasks} topics to scrape. Scanning library to prevent duplicates...", 20);
-
-            var realLibrary = LoadRealLibraryMedia(downDir, logger);
-            logger?.Invoke($"Identified {realLibrary.Keys.Count} existing downloaded movies in library. Starting parallel scrape...", 22);
+            logger?.Invoke($"Found {totalTasks} topics to scrape. Identified {realLibrary.Keys.Count} existing downloaded movies in library. Starting parallel scrape...", 22);
 
             int newMovies = 0;
             int processedTasks = 0;
@@ -971,21 +1078,33 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                     string mDir = Path.Combine(downDir, full);
                     if (!Directory.Exists(mDir))
                     {
-                        var matchDir = Directory.GetDirectories(downDir).FirstOrDefault(d => {
-                            var nfoPath = Path.Combine(d, "movie.nfo");
-                            if (File.Exists(nfoPath))
-                            {
-                                try
+                        // First check Jellyfin's live ProviderIds (covers manual Identify in UI when SaveLocalMetadata is false)
+                        if (!string.IsNullOrEmpty(tmdbId) && realLibrary.StrmDirByTmdb.TryGetValue(tmdbId, out var jfTmdbDir) && Directory.Exists(jfTmdbDir))
+                        {
+                            mDir = jfTmdbDir;
+                        }
+                        else if (!string.IsNullOrEmpty(imdbId) && realLibrary.StrmDirByImdb.TryGetValue(imdbId, out var jfImdbDir) && Directory.Exists(jfImdbDir))
+                        {
+                            mDir = jfImdbDir;
+                        }
+                        else
+                        {
+                            var matchDir = Directory.GetDirectories(downDir).FirstOrDefault(d => {
+                                var nfoPath = Path.Combine(d, "movie.nfo");
+                                if (File.Exists(nfoPath))
                                 {
-                                    var txt = File.ReadAllText(nfoPath);
-                                    if (!string.IsNullOrEmpty(tmdbId) && txt.Contains($"<tmdbid>{tmdbId}</tmdbid>")) return true;
-                                    if (!string.IsNullOrEmpty(imdbId) && txt.Contains($"<imdbid>{imdbId}</imdbid>")) return true;
+                                    try
+                                    {
+                                        var txt = File.ReadAllText(nfoPath);
+                                        if (!string.IsNullOrEmpty(tmdbId) && txt.Contains($"<tmdbid>{tmdbId}</tmdbid>")) return true;
+                                        if (!string.IsNullOrEmpty(imdbId) && txt.Contains($"<imdbid>{imdbId}</imdbid>")) return true;
+                                    }
+                                    catch { }
                                 }
-                                catch { }
-                            }
-                            return false;
-                        });
-                        if (matchDir != null) mDir = matchDir;
+                                return false;
+                            });
+                            if (matchDir != null) mDir = matchDir;
+                        }
                     }
                     
                     // Synchronize per-movie directory to safely merge multi-language releases without race conditions
@@ -1047,7 +1166,12 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                             }
                         }
 
-                        if (!string.IsNullOrEmpty(poster))
+                        bool isIdentifiedInJellyfin = realLibrary.StrmInfoByDir.TryGetValue(mDir, out var existingJfInfo) && existingJfInfo.HasAnyProviderId;
+                        bool hasExternalId = !string.IsNullOrEmpty(tmdbId) || !string.IsNullOrEmpty(imdbId) || isIdentifiedInJellyfin;
+
+                        // Never inject/overwrite poster.jpg for existing movies or movies identified with TMDB/IMDb/TVDB IDs;
+                        // Jellyfin manages official posters in its metadata store, and forum og:image can contain reply stickers.
+                        if (isBrandNew && !hasExternalId && !string.IsNullOrEmpty(poster))
                         {
                             string pPath = Path.Combine(mDir, "poster.jpg");
                             if (!File.Exists(pPath))
@@ -1059,9 +1183,11 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                                     var pres = await _httpClient.SendAsync(preq, tct);
                                     if (pres.IsSuccessStatusCode)
                                     {
-                                        var stream = await pres.Content.ReadAsStreamAsync(tct);
-                                        using var fs = new FileStream(pPath, FileMode.Create, FileAccess.Write, FileShare.None);
-                                        await stream.CopyToAsync(fs, tct);
+                                        var imgBytes = await pres.Content.ReadAsByteArrayAsync(tct);
+                                        if (IsPortraitPosterImage(imgBytes))
+                                        {
+                                            await File.WriteAllBytesAsync(pPath, imgBytes, tct);
+                                        }
                                     }
                                 }
                                 catch { }
