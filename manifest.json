@@ -12,17 +12,9 @@
         "version": "1.3.8.13",
         "changelog": "v1.3.8.13: Fixed junk 1TamilMV reply stickers (mikkanandri.jpeg/.p.jpeg) overwriting identified movie posters; protected existing and DB-identified movies from poster injection and ID collisions via live ILibraryManager ProviderIds; fixed Seedr JSON String-vs-Number crash and not_enough_space wishlist deadlock.",
         "targetAbi": "12.2.0.0",
-        "sourceUrl": "https://raw.githubusercontent.com/Mohdsuhailpgdi/JellyFetch/dev/Jellyfin.Plugin.JellyFetch.zip",
+        "sourceUrl": "https://raw.githubusercontent.com/Mohdsuhailpgdi/JellyFetch/main/Jellyfin.Plugin.JellyFetch.zip",
         "checksum": "CB1154B823DD25B781C2785A1B7C677E",
         "timestamp": "2026-12-03T00:25:00Z"
-      },
-      {
-        "version": "1.3.8.12",
-        "changelog": "v1.3.8.12: Fixed unindexed regional releases (e.g. The Grandmaster) being repeatedly deleted and re-scraped as new movies by checking saved release languages in downloads.json during scraper startup sweep and Smart Cleanup. Preserved historical dateadded timestamp from existing movie.nfo.",
-        "targetAbi": "12.2.0.0",
-        "sourceUrl": "https://raw.githubusercontent.com/Mohdsuhailpgdi/JellyFetch/main/Jellyfin.Plugin.JellyFetch.zip",
-        "checksum": "6ACF01AD08B035BBCCE241CFBD90E070",
-        "timestamp": "2026-11-24T19:25:00Z"
       },
       {
         "version": "1.3.8.12",
