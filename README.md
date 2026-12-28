@@ -5,7 +5,7 @@
   
   **Automated media scraping, cloud downloading, and library injection for Jellyfin.**
   
-  [![Version](https://img.shields.io/badge/version-1.3.8.13-blue)](https://github.com/Mohdsuhailpgdi/JellyFetch/releases/latest)
+  [![Version](https://img.shields.io/badge/version-1.3.8.14-blue)](https://github.com/Mohdsuhailpgdi/JellyFetch/releases/latest)
   [![Jellyfin](https://img.shields.io/badge/Jellyfin-10.9.x--12.x-orange)](https://jellyfin.org)
   [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Docker-lightgrey)](https://github.com/Mohdsuhailpgdi/JellyFetch)
 </div>
@@ -17,11 +17,22 @@ This plugin is specifically optimized for Indian media consumers. The default sc
 
 ---
 
-## ✨ What's New in v1.3.8.13 — Poster & Identity Protection + Seedr Stability
+## ✨ What's New in v1.3.8.14 — Modal Close Fix & Scraped Duplicate Elimination
+- **Download Modal Close & Completion Auto-Hide Fix**: Fixed the top-right `X` close button during active downloads and automatic modal dismissal on completion in `jellyfetch-inject.js` by calling `hideModal()` (clearing inline `display: flex !important` instead of relying on `.hide` class specificity).
+- **Eliminated Scraped Movie Duplicates**:
+  - Closed the `move-to-cloud` rclone FUSE scan lag window by checking Jellyfin's other Movie library roots (`GetVirtualFolders` non-recursive single-level check) and flat local video files in `LoadRealLibraryMedia`.
+  - Added automatic duplicate `.strm` pruning (by TMDB ID, IMDb ID, and Title+Year) to `RunScrapeAsync`'s startup sweep and after manual/direct downloads (`CleanupMatchingStrmFolders`).
+  - Synchronized parallel `mDir` resolution across concurrent scraper workers so duplicate folders are never spawned mid-scrape.
+  - Updated `CleanupScheduledTask` default interval from 24h to 6h so cleanup executes reliably even on servers with daily reboots.
+- **Cleanup, Scraper & UI Hardening**: Guarded `ExecuteCleanupAsync` against deleting parent directories (e.g. `/media/Downloads`) as orphans; fixed `IsExcluded` regex (`\bs\d{2}\b`) so audio tags like `DDPlus51` aren't misclassified as TV episodes; restricted `/History` lookups to video files; fixed disabled-provider credential blocking on Settings save; added `sessionStorage` tab memory and full HTML escaping in the Activity table.
+
+<details>
+<summary><b>📜 What's New in v1.3.8.13 — Poster & Identity Protection + Seedr Stability</b></summary>
 - **Stop Overriding Identified Posters**: Never downloads or injects `poster.jpg` for existing movies (`!isBrandNew`) or movies identified with TMDB/IMDb/TVDB IDs, letting Jellyfin keep your official or manually selected artwork cleanly.
 - **Forum Reply Sticker Filtering (`ScrapeTopicAsync` + Dimension Check)**: Rejects junk reply attachments (`mikkanandri.jpeg`, `.p.jpeg`, emoticons, avatars), ignores `og:image` tags originating from replies after the opening post (`</article>`), and validates portrait dimensions (`height > width`).
 - **Respect Jellyfin Database IDs**: Syncs `.strm` items' live `ProviderIds` (`Tmdb`, `Imdb`) from `ILibraryManager` so manually identified movies in Jellyfin are matched accurately and protected from startup sweep TMDB title collisions.
 - **Seedr JSON & Wishlist Hardening (`SeedrHelper.cs`)**: Fixed `The requested operation requires an element of type 'Number', but the target element has type 'String'` crash by adding safe numeric/string JSON parsers (`GetSafeInt`, `GetSafeLong`, `GetSafeDouble`); cleared stale non-protected Seedr folders automatically when `not_enough_space` occurs, checked wishlist `size` against `space_max`, and ensured failed Seedr jobs clean up orphaned wishlist entries.
+</details>
 
 <details>
 <summary><b>📜 What's New in v1.3.8.12 — Unindexed Regional Release Protection & DateAdded Preservation</b></summary>
@@ -205,8 +216,8 @@ This plugin is specifically optimized for Indian media consumers. The default sc
 - **☁️ Multi-Provider Cloud Orchestration** — Downloads via **Seedr** and **Torbox** APIs with smart quota pooling and automatic queuing.
 - **🌐 Multi-Language Movie Merging** — Automatically tracks and merges multi-language releases (Tamil, Malayalam, Telugu, Hindi) under a single movie entry.
 - **🛡️ Real Library Deduplication** — Automatically detects movies already present in your Jellyfin library and skips dummy placeholders.
-- **⚡ Zero-Config UI Injection** — Plugin auto-patches `index.html` silently on startup. No manual file copying or complicated setup required.
-- **🧹 Clean Uninstallation** — Implements Jellyfin's official `OnUninstalling()` lifecycle method to automatically revert `index.html` and remove injected assets when the plugin is removed.
+- **⚡ Zero-Config UI Injection** — Plugin injects `jellyfetch-inject.js` in-memory via ASP.NET Core middleware (`JellyFetchInjectionMiddleware`) without touching Jellyfin's web files on disk.
+- **🧹 Clean Uninstallation** — Because no host web files (`index.html`) are modified on disk, uninstalling the plugin via Jellyfin leaves the web interface 100% clean on next restart.
 - **🎮 In-Place Control** — Full Pause / Resume / Stop lifecycle management directly from the movie page.
 - **🔒 Resilient Metadata** — Automatically preserves `.nfo` files and posters before downloading to prevent re-identification mismatches.
 - **📜 Integrated Dashboard & History** — Dedicated configuration panel and real-time history viewer inside the Jellyfin dashboard.
@@ -225,9 +236,7 @@ This plugin is specifically optimized for Indian media consumers. The default sc
 4. Switch to the **Catalog** tab, find **JellyFetch** under General, and click **Install**.
 5. **Restart your Jellyfin server.**
 
-That's it. The plugin automatically patches your web interface on first startup. Do a **hard refresh** (`Ctrl + Shift + R`) in your browser to see the Download button.
-
-> **Note for Docker users:** The auto-patcher writes to the Jellyfin web directory inside the container on startup. If your web directory is mounted read-only, ensure write permissions or mount the web folder as read-write.
+That's it. The plugin injects its UI dynamically in memory on startup. Do a **hard refresh** (`Ctrl + Shift + R`) in your browser to see the Download button.
 
 ---
 
@@ -265,13 +274,13 @@ Inside the Plugin Settings page:
 dotnet build -c Release
 ```
 
-The plugin targets `.NET 8.0`. After building, copy `Jellyfin.Plugin.JellyFetch.dll` into your Jellyfin `/config/plugins/JellyFetch_1.2.0.0/` folder and restart the server.
+The plugin targets `.NET 8.0`. After building (`dotnet publish -c Release`), copy `Jellyfin.Plugin.JellyFetch.dll` into your Jellyfin `/config/plugins/JellyFetch_1.3.8.14/` folder and restart the server.
 
 ### Project Structure
 
 ```
 JellyFetch-Plugin/
-├── Plugin.cs                   ← Main plugin entry, web auto-patcher & OnUninstalling lifecycle hook
+├── Plugin.cs                   ← Main plugin entry & ASP.NET Core UI injection middleware
 ├── Configuration/              ← PluginConfiguration (Seedr/Torbox credentials, settings)
 ├── Api/
 │   └── DownloadersController.cs ← REST endpoints (/System/Configuration/Downloaders/*)
@@ -282,11 +291,12 @@ JellyFetch-Plugin/
 │   └── DownloadHistoryManager.cs ← JSON history storage & state manager
 ├── Tasks/
 │   ├── ScraperScheduledTask.cs ← Native IScheduledTask: 1TamilMV media scraper
-│   └── CleanupScheduledTask.cs ← Native IScheduledTask: Library & .strm cleanup
+│   ├── CleanupScheduledTask.cs ← Native IScheduledTask: Library & .strm cleanup
+│   └── SanitizeScheduledTask.cs ← Native IScheduledTask: Metadata sanitization
 └── Web/
     ├── downloaders.html        ← Tabbed plugin settings page
     ├── downloaders.js          ← Tabbed settings controller & event handlers
-    └── jellyfetch-inject.js    ← Frontend injection script (auto-deployed to web dir)
+    └── jellyfetch-inject.js    ← Frontend injection script (served via /Inject.js)
 ```
 
 ---

@@ -698,7 +698,7 @@ public class DownloadersController : ControllerBase
             if (Directory.Exists(fb) && !candidateDirs.Contains(fb, StringComparer.OrdinalIgnoreCase)) candidateDirs.Add(fb);
         }
 
-        // Pre-gather local files ONCE only if any history entry needs name/size resolution
+        // Pre-gather local video files ONCE only if any history entry needs name/size resolution
         List<FileInfo>? localFiles = null;
         bool anyEntryNeedsResolution = history.Any(h => h.Status == "Completed" && (h.SizeGb <= 0 || h.MovieName == "Manual Download" || h.MovieName.Contains("1TamilMV", StringComparison.OrdinalIgnoreCase)));
         if (anyEntryNeedsResolution && candidateDirs.Count > 0)
@@ -708,7 +708,12 @@ public class DownloadersController : ControllerBase
             {
                 try
                 {
-                    localFiles.AddRange(new DirectoryInfo(dir).GetFiles("*.*", SearchOption.AllDirectories));
+                    localFiles.AddRange(new DirectoryInfo(dir).GetFiles("*.*", SearchOption.AllDirectories)
+                        .Where(f => f.Extension.Equals(".mkv", StringComparison.OrdinalIgnoreCase) ||
+                                    f.Extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                                    f.Extension.Equals(".avi", StringComparison.OrdinalIgnoreCase) ||
+                                    f.Extension.Equals(".mov", StringComparison.OrdinalIgnoreCase) ||
+                                    f.Extension.Equals(".webm", StringComparison.OrdinalIgnoreCase)));
                 }
                 catch { }
             }
@@ -1098,7 +1103,7 @@ public class DownloadersController : ControllerBase
         }
         else
         {
-            return BadRequest(new { Message = $"File size {magnetSize}GB exceeds maximum allowed size (10GB)." });
+            return BadRequest(new { Message = $"No eligible download provider enabled for this file size ({magnetSize:0.##} GB)." });
         }
 
         return Ok(new { Message = "Download requested successfully!" });
@@ -1204,6 +1209,15 @@ public class DownloadersController : ControllerBase
                             {
                                 await seedrHelper.CleanupAsync(config.SeedrUsername, config.SeedrPassword, fId, null, System.Threading.CancellationToken.None);
                             } catch { }
+
+                            if (string.IsNullOrEmpty(itemPath))
+                            {
+                                CleanupMatchingStrmFolders(targetDir, progress.MovieName, tmdbId, imdbId, _libraryManager, _logger);
+                            }
+                        }
+                        else
+                        {
+                            throw new DirectoryNotFoundException($"Target download directory does not exist: {targetDir}");
                         }
 
                         progress.Status = "Scanning library...";
@@ -1367,6 +1381,11 @@ public class DownloadersController : ControllerBase
                             {
                                 try { System.IO.File.Delete(itemPath); } catch { }
                             }
+
+                            if (string.IsNullOrEmpty(itemPath))
+                            {
+                                CleanupMatchingStrmFolders(targetDir, progress.MovieName, tmdbId, imdbId, _libraryManager, _logger);
+                            }
                             
                             progress.Status = "Scanning library...";
                             progress.Progress = 95;
@@ -1403,6 +1422,10 @@ public class DownloadersController : ControllerBase
                             }
                             _ = DownloadHistoryManager.AddEntryAsync(new DownloadHistoryEntry { MovieName = progress.MovieName, SizeGb = finalSize, Provider = "Torbox", Status = "Completed" });
                             _ = Task.Delay(15000).ContinueWith(t => _activeDownloads.TryRemove(normalizedId, out var ignored));
+                        }
+                        else
+                        {
+                            throw new DirectoryNotFoundException($"Target download directory does not exist: {targetDir}");
                         }
                     }
                     else
@@ -1522,6 +1545,10 @@ public class DownloadersController : ControllerBase
                 }
                 else
                 {
+                    if (System.IO.File.Exists(tmpFile))
+                    {
+                        try { System.IO.File.Delete(tmpFile); } catch { }
+                    }
                     string err = await errTask;
                     logger.LogWarning("ffmpeg metadata sanitization failed for {File}. ExitCode: {Code}. Error: {Error}", filePath, proc.ExitCode, err);
                 }
@@ -1667,7 +1694,7 @@ public class DownloadersController : ControllerBase
         System.Threading.CancellationToken ct)
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        var targetDir = config.DownloadsDirectory;
+        var targetDir = (config.DownloadsDirectory ?? string.Empty).TrimEnd('/', '\\');
         if (string.IsNullOrEmpty(targetDir) || !Directory.Exists(targetDir))
         {
             ReportCleanupProgress("Downloads directory does not exist or is not configured.", 0);
@@ -1715,20 +1742,36 @@ public class DownloadersController : ControllerBase
             // 3. Scan subdirectories in targetDir
             var subDirs = new List<string>(Directory.GetDirectories(targetDir));
             
-            // Add all other root directories that contain .strm files (for global deduplication)
+            // Add other local root directories that contain .strm files (excluding targetDir and any ancestor of targetDir)
             var configDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { targetDir };
             string[] fallbackDirs = { "/media", "/media/Downloads", "/mnt/msp/Movies" };
-            foreach (var fb in fallbackDirs)
+            foreach (var fbRaw in fallbackDirs)
             {
+                var fb = fbRaw.TrimEnd('/', '\\');
                 if (Directory.Exists(fb) && !configDirs.Contains(fb))
                 {
                     configDirs.Add(fb);
-                    try { subDirs.AddRange(Directory.GetDirectories(fb)); } catch { }
+                    try
+                    {
+                        foreach (var sub in Directory.GetDirectories(fb))
+                        {
+                            var subNorm = sub.TrimEnd('/', '\\');
+                            if (subNorm.Equals(targetDir, StringComparison.OrdinalIgnoreCase)) continue;
+                            if (targetDir.StartsWith(subNorm + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                                targetDir.StartsWith(subNorm + "/", StringComparison.OrdinalIgnoreCase)) continue;
+                            subDirs.Add(sub);
+                        }
+                    }
+                    catch { }
                 }
             }
             
             // Deduplicate subDirs
-            subDirs = subDirs.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            subDirs = subDirs
+                .Select(d => d.TrimEnd('/', '\\'))
+                .Where(d => !configDirs.Contains(d))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
             int total = subDirs.Count;
             int deletedCount = 0;
@@ -1751,7 +1794,7 @@ public class DownloadersController : ControllerBase
                 try
                 {
                     // Check if folder contains real downloaded video files (.mkv, .mp4, .avi)
-                    bool hasRealVideo = Directory.GetFiles(dir).Any(f => 
+                    bool hasRealVideo = Directory.GetFiles(dir, "*.*", SearchOption.AllDirectories).Any(f => 
                         f.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) || 
                         f.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) || 
                         f.EndsWith(".avi", StringComparison.OrdinalIgnoreCase));
@@ -1765,6 +1808,7 @@ public class DownloadersController : ControllerBase
                     // Check if movie is blocklisted
                     var (dFull, dBase, dYear) = JellyfinScraper.CleanMovieTitle(dirName);
                     string? diskTmdbId = null;
+                    string? diskImdbId = null;
                     var nfo = Path.Combine(dir, "movie.nfo");
                     if (System.IO.File.Exists(nfo))
                     {
@@ -1773,45 +1817,37 @@ public class DownloadersController : ControllerBase
                             var nfoTxt = System.IO.File.ReadAllText(nfo);
                             var tm = System.Text.RegularExpressions.Regex.Match(nfoTxt, @"<tmdbid>(\d+)</tmdbid>", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                             if (tm.Success) diskTmdbId = tm.Groups[1].Value;
+                            var im = System.Text.RegularExpressions.Regex.Match(nfoTxt, @"<imdbid>(tt\d+)</imdbid>", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                            if (im.Success) diskImdbId = im.Groups[1].Value;
                         }
                         catch { }
                     }
+                    realLibrary.StrmInfoByDir.TryGetValue(dir, out var jfStrmInfo);
+                    string? effectiveTmdbId = !string.IsNullOrEmpty(jfStrmInfo?.TmdbId) ? jfStrmInfo.TmdbId : diskTmdbId;
+                    string? effectiveImdbId = !string.IsNullOrEmpty(jfStrmInfo?.ImdbId) ? jfStrmInfo.ImdbId : diskImdbId;
+
                     var blocklist = Plugin.Instance?.Configuration?.Blocklist ?? Array.Empty<string>();
-                    bool isBlocklisted = JellyfinScraper.IsBlocklisted(dFull, dBase, diskTmdbId, blocklist);
+                    bool isBlocklisted = JellyfinScraper.IsBlocklisted(dFull, dBase, effectiveTmdbId, blocklist);
 
-                    // Check if this is a duplicate of a movie already in the library
-                    var normKey = JellyfinScraper.NormalizeKey(dirName);
-                    bool isDuplicateOfLibrary = !string.IsNullOrEmpty(normKey) && realLibrary.Keys.Contains(normKey);
-
-                    // Cross-check TMDB / IMDb IDs in movie.nfo against library
-                    if (!isDuplicateOfLibrary)
-                    {
-                        if (!string.IsNullOrEmpty(diskTmdbId) && realLibrary.TmdbIds.Contains(diskTmdbId))
-                        {
-                            isDuplicateOfLibrary = true;
-                        }
-                        else if (System.IO.File.Exists(nfo))
-                        {
-                            try
-                            {
-                                var nfoTxt = System.IO.File.ReadAllText(nfo);
-                                var im = System.Text.RegularExpressions.Regex.Match(nfoTxt, @"<imdbid>(tt\d+)</imdbid>", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                                if (im.Success && realLibrary.ImdbIds.Contains(im.Groups[1].Value)) isDuplicateOfLibrary = true;
-                            }
-                            catch { }
-                        }
-                    }
+                    // Check if this is a duplicate of a movie already in the library (ID or Title+Year)
+                    bool isDuplicateOfLibrary = JellyfinScraper.IsAlreadyInLibrary(realLibrary, dBase, dFull, dYear, effectiveTmdbId, effectiveImdbId);
 
                     // Cross-directory duplicate check
-                    if (!isDuplicateOfLibrary && !string.IsNullOrEmpty(normKey))
+                    var normKey = JellyfinScraper.NormalizeKey(dBase);
+                    string seenKey = !string.IsNullOrEmpty(effectiveTmdbId)
+                        ? $"tmdb:{effectiveTmdbId}"
+                        : (!string.IsNullOrEmpty(effectiveImdbId)
+                            ? $"imdb:{effectiveImdbId}"
+                            : (!string.IsNullOrEmpty(dYear) ? $"ty:{normKey}_{dYear}" : normKey));
+                    if (!isDuplicateOfLibrary && !string.IsNullOrEmpty(seenKey))
                     {
-                        if (seenStrmMovies.Contains(normKey))
+                        if (seenStrmMovies.Contains(seenKey))
                         {
                             isDuplicateOfLibrary = true;
                         }
                         else
                         {
-                            seenStrmMovies.Add(normKey);
+                            seenStrmMovies.Add(seenKey);
                         }
                     }
 
@@ -1940,7 +1976,7 @@ public class DownloadersController : ControllerBase
                         AddCleanupLog($"[Deleted Language] {dirName} (Deselected: {langListStr})");
                         logger.LogInformation("[JellyFetch Cleanup] Deleted deselected language movie: {Dir} ({Langs})", dirName, langListStr);
                     }
-                    else if (!hasStrm)
+                    else if (!hasStrm && !Directory.EnumerateDirectories(dir).Any())
                     {
                         DeleteLibraryItemIfExists(dir);
                         if (Directory.Exists(dir)) Directory.Delete(dir, true);
@@ -2499,17 +2535,20 @@ public class DownloadersController : ControllerBase
                 {
                     var content = await resp.Content.ReadAsStringAsync();
                     var data = JsonDocument.Parse(content).RootElement.GetProperty("data");
-                    foreach (var item in data.EnumerateArray())
+                    if (data.ValueKind == JsonValueKind.Array)
                     {
-                        if (item.TryGetProperty("download_state", out var state) && state.GetString() != "cached")
+                        foreach (var item in data.EnumerateArray())
                         {
-                            activeList.Add(new
+                            if (item.TryGetProperty("download_state", out var state) && state.GetString() != "cached")
                             {
-                                Name = item.GetProperty("name").GetString(),
-                                Provider = "Torbox",
-                                Progress = item.GetProperty("progress").GetDouble() * 100.0,
-                                State = state.GetString()
-                            });
+                                activeList.Add(new
+                                {
+                                    Name = item.TryGetProperty("name", out var nEl) ? nEl.GetString() : "Unknown",
+                                    Provider = "Torbox",
+                                    Progress = item.TryGetProperty("progress", out var pEl) && pEl.TryGetDouble(out var pv) ? pv * 100.0 : 0.0,
+                                    State = state.GetString()
+                                });
+                            }
                         }
                     }
                 }
@@ -2748,6 +2787,7 @@ public class DownloadersController : ControllerBase
             info.Status = "Failed";
             info.Error = "No eligible download provider enabled or selected.";
             info.Completed = true;
+            _activeDownloads.TryRemove(fakeItemId, out _);
             return BadRequest(new { Success = false, ErrorMessage = info.Error });
         }
     }
@@ -2785,6 +2825,7 @@ public class DownloadersController : ControllerBase
             progress.Completed = true;
             
             await SanitizeVideoMetadataAsync(targetPath, _logger);
+            CleanupMatchingStrmFolders(targetDir, progress.MovieName, null, null, _libraryManager, _logger);
             
             _ = Task.Run(async () => {
                 try { await _libraryManager.ValidateMediaLibrary(new Progress<double>(), System.Threading.CancellationToken.None); } catch { }
@@ -2883,5 +2924,78 @@ public class DownloadersController : ControllerBase
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
         return string.IsNullOrWhiteSpace(cleaned) ? fileName : cleaned.Trim();
+    }
+
+    private static void CleanupMatchingStrmFolders(
+        string? downDir,
+        string? movieName,
+        string? tmdbId,
+        string? imdbId,
+        ILibraryManager? libraryManager,
+        ILogger? logger)
+    {
+        if (string.IsNullOrEmpty(downDir) || !Directory.Exists(downDir)) return;
+        try
+        {
+            var (mFull, mBase, mYear) = JellyfinScraper.CleanMovieTitle(movieName ?? string.Empty);
+            string mNorm = JellyfinScraper.NormalizeKey(mBase);
+            if (string.IsNullOrEmpty(mNorm) && string.IsNullOrEmpty(tmdbId) && string.IsNullOrEmpty(imdbId)) return;
+
+            foreach (var dir in Directory.GetDirectories(downDir))
+            {
+                try
+                {
+                    bool hasRealVideo = Directory.GetFiles(dir, "*.*", SearchOption.AllDirectories).Any(f =>
+                        f.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ||
+                        f.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                        f.EndsWith(".avi", StringComparison.OrdinalIgnoreCase));
+                    if (hasRealVideo) continue;
+
+                    var strmFiles = Directory.GetFiles(dir, "*.strm", SearchOption.AllDirectories);
+                    if (strmFiles.Length == 0) continue;
+
+                    var dirName = Path.GetFileName(dir);
+                    var (_, dBase, dYear) = JellyfinScraper.CleanMovieTitle(dirName);
+                    string dNorm = JellyfinScraper.NormalizeKey(dBase);
+
+                    bool matches = !string.IsNullOrEmpty(mNorm) && dNorm == mNorm &&
+                                   (string.IsNullOrEmpty(mYear) || string.IsNullOrEmpty(dYear) || mYear == dYear);
+
+                    if (!matches && (!string.IsNullOrEmpty(tmdbId) || !string.IsNullOrEmpty(imdbId)))
+                    {
+                        var nfoPath = Path.Combine(dir, "movie.nfo");
+                        if (System.IO.File.Exists(nfoPath))
+                        {
+                            var txt = System.IO.File.ReadAllText(nfoPath);
+                            if (!string.IsNullOrEmpty(tmdbId) && txt.Contains($"<tmdbid>{tmdbId}</tmdbid>", StringComparison.OrdinalIgnoreCase)) matches = true;
+                            if (!string.IsNullOrEmpty(imdbId) && txt.Contains($"<imdbid>{imdbId}</imdbid>", StringComparison.OrdinalIgnoreCase)) matches = true;
+                        }
+                    }
+
+                    if (matches)
+                    {
+                        if (libraryManager != null)
+                        {
+                            foreach (var sf in strmFiles)
+                            {
+                                try
+                                {
+                                    var item = libraryManager.FindByPath(sf, false);
+                                    if (item != null)
+                                    {
+                                        libraryManager.DeleteItem(item, new DeleteOptions { DeleteFileLocation = true }, true);
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                        logger?.LogInformation("Removed duplicate .strm folder '{Dir}' after direct/manual download completion.", dirName);
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
     }
 }

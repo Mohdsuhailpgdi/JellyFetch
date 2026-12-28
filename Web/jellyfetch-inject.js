@@ -1,5 +1,5 @@
 /**
- * JellyFetch UI Injection Script — v1.3.8.10
+ * JellyFetch UI Injection Script — v1.3.8.14
  *
  * Listens to Jellyfin's native viewshow / hashchange events, with a scoped
  * observer for context menu action sheets. Zero recursive DOM loops.
@@ -250,17 +250,23 @@
                 state.isDownloadable = false;
                 state.status = st.Status;
                 state.progress = st.Progress || 0;
+                state.isPaused = !!st.IsPaused;
+                state.lowPeerWarning = !!st.LowPeerWarning;
                 syncButton(view, targetId);
                 startPolling(view, targetId);
             } else if (isItemDownloadable) {
                 state.isDownloadable = true;
                 state.isDownloading = false;
+                state.isPaused = false;
+                state.lowPeerWarning = false;
                 state.options = opts;
                 state.description = (optData && optData.Description) || '';
                 syncButton(view, targetId);
             } else {
                 state.isDownloadable = false;
                 state.isDownloading = false;
+                state.isPaused = false;
+                state.lowPeerWarning = false;
                 syncButton(view, targetId);
             }
         });
@@ -602,7 +608,11 @@
             '<span class="material-icons" style="font-size:18px;">stop</span>Stop</button></div>';
 
         var closeBtn = inner.querySelector('#jf-btn-close');
-        if (closeBtn) closeBtn.addEventListener('click', function () { modal.classList.add('hide'); });
+        if (closeBtn) closeBtn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            hideModal();
+        });
 
         var pauseBtn = inner.querySelector('#jf-btn-pause');
         if (pauseBtn) {
@@ -640,8 +650,10 @@
                     }).catch(function () {
                         stopAll();
                         state.isDownloading = false;
+                        state.isPaused = false;
                         state.isDownloadable = true;
                         syncButton(view, itemId);
+                        renderModalContent(modal, view, itemId);
                     });
             });
         }
@@ -690,7 +702,11 @@
             '<div id="jf-opt-list" style="display:flex;flex-direction:column;gap:12px;">' + listHtml + '</div>') : '');
 
         var closeBtn = inner.querySelector('#jf-btn-close');
-        if (closeBtn) closeBtn.addEventListener('click', function () { hideModal(); });
+        if (closeBtn) closeBtn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            hideModal();
+        });
 
         inner.querySelectorAll('.jf-lang-tab').forEach(function (tb) {
             tb.addEventListener('click', function () {
@@ -774,8 +790,7 @@
                     state.isDownloadable = false;
                     document.body.classList.remove('jf-download-mode');
 
-                    var modal = document.getElementById('jf-dl-modal');
-                    if (modal) modal.classList.add('hide');
+                    hideModal();
 
                     syncButton(view, itemId);
 

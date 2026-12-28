@@ -399,20 +399,20 @@ export default function(view, params) {
                         else if (item.Status === 'Stopped') color = '#ff9800';
                         else if (item.IsActive) color = '#00a4dc';
 
-                        let statusStr = `<span style="color:${color}; font-weight:bold;">${item.Status}</span> <span style="font-size:0.8em; color:#888;">(${item.Provider})</span>`;
+                        let statusStr = `<span style="color:${color}; font-weight:bold;">${escapeHtml(item.Status)}</span> <span style="font-size:0.8em; color:#888;">(${escapeHtml(item.Provider)})</span>`;
                         if (item.ErrorMessage) {
-                            statusStr += `<br><span style="font-size:0.85em; color:#888;">${item.ErrorMessage}</span>`;
+                            statusStr += `<br><span style="font-size:0.85em; color:#888;">${escapeHtml(item.ErrorMessage)}</span>`;
                         }
 
                         let actionsStr = '';
                         if (item.IsActive) {
-                            const isPaused = item.Status === 'Paused' || item.Status.includes('Paused');
+                            const isPaused = item.Status === 'Paused' || (item.Status && item.Status.includes('Paused'));
                             actionsStr = `
                                 <div style="margin-top: 5px; display: flex; gap: 10px;">
-                                    <button class="btnHistoryAction raised" data-action="${isPaused ? 'Resume' : 'Pause'}" data-id="${item.ItemId}" style="font-size: 0.8em; padding: 2px 6px; border-radius: 3px; cursor: pointer;">
+                                    <button class="btnHistoryAction raised" data-action="${isPaused ? 'Resume' : 'Pause'}" data-id="${escapeHtml(item.ItemId)}" style="font-size: 0.8em; padding: 2px 6px; border-radius: 3px; cursor: pointer;">
                                         ${isPaused ? 'Resume' : 'Pause'}
                                     </button>
-                                    <button class="btnHistoryAction raised" data-action="Stop" data-id="${item.ItemId}" style="font-size: 0.8em; padding: 2px 6px; border-radius: 3px; cursor: pointer; color: #f44336;">
+                                    <button class="btnHistoryAction raised" data-action="Stop" data-id="${escapeHtml(item.ItemId)}" style="font-size: 0.8em; padding: 2px 6px; border-radius: 3px; cursor: pointer; color: #f44336;">
                                         Cancel
                                     </button>
                                 </div>
@@ -787,9 +787,9 @@ export default function(view, params) {
                     'Authorization': 'MediaBrowser Token="' + ApiClient.accessToken() + '"'
                 },
                 body: JSON.stringify({
-                    SeedrUsername: config.SeedrUsername,
-                    SeedrPassword: config.SeedrPassword,
-                    TorboxApiKey: config.TorboxApiKey
+                    SeedrUsername: config.EnableSeedr ? config.SeedrUsername : '',
+                    SeedrPassword: config.EnableSeedr ? config.SeedrPassword : '',
+                    TorboxApiKey: config.EnableTorbox ? config.TorboxApiKey : ''
                 })
             }).then(res => {
                 if (!res.ok) {
@@ -839,30 +839,39 @@ export default function(view, params) {
         });
     });
 
-    // Tab switching logic
+    // Tab switching logic with sessionStorage memory
     const tabBtns = view.querySelectorAll('.plugin-tab-btn');
     const tabContents = view.querySelectorAll('.tabContent');
+    function activateTab(targetId) {
+        tabBtns.forEach(b => {
+            const isTarget = b.getAttribute('data-tab') === targetId;
+            b.style.color = isTarget ? '#00a4dc' : '#888';
+            b.style.borderBottom = isTarget ? '2px solid #00a4dc' : '2px solid transparent';
+        });
+        tabContents.forEach(c => {
+            if (c.id === targetId) {
+                c.style.display = 'block';
+                c.classList.add('is-active');
+            } else {
+                c.style.display = 'none';
+                c.classList.remove('is-active');
+            }
+        });
+        try { sessionStorage.setItem('jf_active_tab', targetId); } catch (e) {}
+    }
+
     tabBtns.forEach(btn => {
         btn.addEventListener('click', function() {
-            tabBtns.forEach(b => {
-                b.style.color = '#888';
-                b.style.borderBottom = '2px solid transparent';
-            });
-            this.style.color = '#00a4dc';
-            this.style.borderBottom = '2px solid #00a4dc';
-            
-            const targetId = this.getAttribute('data-tab');
-            tabContents.forEach(c => {
-                if (c.id === targetId) {
-                    c.style.display = 'block';
-                    c.classList.add('is-active');
-                } else {
-                    c.style.display = 'none';
-                    c.classList.remove('is-active');
-                }
-            });
+            activateTab(this.getAttribute('data-tab'));
         });
     });
+
+    try {
+        const savedTab = sessionStorage.getItem('jf_active_tab');
+        if (savedTab && view.querySelector('#' + savedTab)) {
+            activateTab(savedTab);
+        }
+    } catch (e) {}
 
     // Manual Download logic
     const formManual = view.querySelector('#formManualDownload');
