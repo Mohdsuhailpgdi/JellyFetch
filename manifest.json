@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/Mohdsuhailpgdi/JellyFetch/main/icon.jpg",
     "versions": [
       {
+        "version": "1.3.8.14",
+        "changelog": "v1.3.8.14: Fixed download modal close button (inline display override) and completion auto-close; eliminated scraped movie duplicates caused by move-to-cloud FUSE scan lag, startup sweep skipping existing duplicates, manual downloads leaving .strm folders, and parallel folder creation races; fixed CleanupScheduledTask 24h reboot starvation, ExecuteCleanupAsync orphan parent folder guard, and admin UI history/credentials bugs.",
+        "targetAbi": "12.2.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/Mohdsuhailpgdi/JellyFetch/dev/Jellyfin.Plugin.JellyFetch.zip",
+        "checksum": "559FFA42C35AEAA5610530C6D6BFE44A",
+        "timestamp": "2026-12-28T08:30:00Z"
+      },
+      {
         "version": "1.3.8.13",
         "changelog": "v1.3.8.13: Fixed junk 1TamilMV reply stickers (mikkanandri.jpeg/.p.jpeg) overwriting identified movie posters; protected existing and DB-identified movies from poster injection and ID collisions via live ILibraryManager ProviderIds; fixed Seedr JSON String-vs-Number crash and not_enough_space wishlist deadlock.",
         "targetAbi": "12.2.0.0",

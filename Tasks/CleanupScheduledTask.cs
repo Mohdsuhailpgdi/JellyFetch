@@ -35,7 +35,7 @@ public class CleanupScheduledTask : IScheduledTask
             new TaskTriggerInfo
             {
                 Type = TaskTriggerInfo.TriggerInterval,
-                IntervalTicks = TimeSpan.FromHours(24).Ticks
+                IntervalTicks = TimeSpan.FromHours(6).Ticks
             }
         };
     }

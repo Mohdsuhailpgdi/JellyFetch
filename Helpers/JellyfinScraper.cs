@@ -48,10 +48,14 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
     public class RealLibraryMedia
     {
         public HashSet<string> Keys { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> TitleYearKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> YearlessKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, HashSet<string>> YearsByNormKey { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> TmdbIds { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> ImdbIds { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, string> StrmDirByTmdb { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, string> StrmDirByImdb { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> StrmDirByTitleYear { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, StrmLibraryItemInfo> StrmInfoByDir { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -198,7 +202,7 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
         private bool IsExcluded(string title)
         {
             string t = title.ToLowerInvariant();
-            string[] patterns = { @"s\d{2}e\d{2}", @"\bseason\s?\d+\b", @"\bep\s?\d+\b", "bigg boss", "web series", "daily tv", "complete season", @"s\d{2}\b" };
+            string[] patterns = { @"s\d{2}e\d{2}", @"\bseason\s?\d+\b", @"\bep\s?\d+\b", "bigg boss", "web series", "daily tv", "complete season", @"\bs\d{2}\b" };
             return patterns.Any(p => Regex.IsMatch(t, p));
         }
 
@@ -391,6 +395,7 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                 if (tmdbM.Success && !string.IsNullOrEmpty(tmdbId) && string.Equals(tmdbM.Groups[1].Value, tmdbId, StringComparison.OrdinalIgnoreCase)) return true;
                 string bTitle = tmdbM.Success ? b.Substring(0, tmdbM.Index).Trim() : b;
                 string normB = NormalizeKey(bTitle);
+                if (string.IsNullOrEmpty(normB)) return false;
                 return normB == normFull || normB == normBase;
             });
         }
@@ -496,11 +501,73 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                    Regex.IsMatch(d, @"\b(cinema|theat(er|re))[- ]?print\b");
         }
 
+        private static void RecordRealTitle(RealLibraryMedia result, string? rawTitle, string? yearHint = null)
+        {
+            if (string.IsNullOrWhiteSpace(rawTitle)) return;
+            var (cFull, cBase, cYear) = CleanMovieTitle(rawTitle);
+            string effectiveYear = !string.IsNullOrEmpty(cYear) ? cYear : (yearHint ?? string.Empty);
+
+            string kBase = NormalizeKey(cBase);
+            string kFull = NormalizeKey(cFull);
+            string kRaw = NormalizeKey(rawTitle);
+
+            foreach (var k in new[] { kBase, kFull, kRaw }.Where(x => !string.IsNullOrEmpty(x)).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                result.Keys.Add(k);
+                if (!string.IsNullOrEmpty(effectiveYear))
+                {
+                    result.TitleYearKeys.Add($"{k}_{effectiveYear}");
+                    if (!result.YearsByNormKey.TryGetValue(k, out var yrs))
+                    {
+                        yrs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        result.YearsByNormKey[k] = yrs;
+                    }
+                    yrs.Add(effectiveYear);
+                }
+                else
+                {
+                    result.YearlessKeys.Add(k);
+                }
+            }
+        }
+
+        public static bool IsAlreadyInLibrary(RealLibraryMedia realLibrary, string baseName, string fullTitle, string yearStr, string? tmdbId, string? imdbId)
+        {
+            if (realLibrary == null) return false;
+            if (!string.IsNullOrEmpty(tmdbId) && realLibrary.TmdbIds.Contains(tmdbId)) return true;
+            if (!string.IsNullOrEmpty(imdbId) && realLibrary.ImdbIds.Contains(imdbId)) return true;
+
+            string normBase = NormalizeKey(baseName);
+            string normFull = NormalizeKey(fullTitle);
+
+            if (!string.IsNullOrEmpty(yearStr))
+            {
+                if ((!string.IsNullOrEmpty(normBase) && realLibrary.TitleYearKeys.Contains($"{normBase}_{yearStr}")) ||
+                    (!string.IsNullOrEmpty(normFull) && realLibrary.TitleYearKeys.Contains($"{normFull}_{yearStr}")))
+                {
+                    return true;
+                }
+
+                // Match yearless library entries if no conflicting year is recorded
+                if ((!string.IsNullOrEmpty(normBase) && realLibrary.YearlessKeys.Contains(normBase)) ||
+                    (!string.IsNullOrEmpty(normFull) && realLibrary.YearlessKeys.Contains(normFull)))
+                {
+                    return true;
+                }
+
+                return false;
+            }
+
+            return (!string.IsNullOrEmpty(normBase) && realLibrary.Keys.Contains(normBase)) ||
+                   (!string.IsNullOrEmpty(normFull) && realLibrary.Keys.Contains(normFull));
+        }
+
         public RealLibraryMedia LoadRealLibraryMedia(string downDir, Action<string, double> logger = null)
         {
             var result = new RealLibraryMedia();
+            string downDirNorm = (downDir ?? "").TrimEnd('/', '\\');
 
-            // 1. Check downDir for any directories containing actual downloaded video files
+            // 1. Check downDir for any directories or flat files containing actual downloaded video files
             try
             {
                 if (Directory.Exists(downDir))
@@ -509,13 +576,13 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                     {
                         try
                         {
-                            if (Directory.GetFiles(dir).Any(f => f.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) || 
-                                                                 f.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) || 
-                                                                 f.EndsWith(".avi", StringComparison.OrdinalIgnoreCase)))
+                            if (Directory.GetFiles(dir, "*.*", SearchOption.AllDirectories).Any(f =>
+                                f.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".avi", StringComparison.OrdinalIgnoreCase)))
                             {
                                 var dirName = Path.GetFileName(dir);
-                                var k = NormalizeKey(dirName);
-                                if (!string.IsNullOrEmpty(k)) result.Keys.Add(k);
+                                RecordRealTitle(result, dirName);
 
                                 var nfoPath = Path.Combine(dir, "movie.nfo");
                                 if (File.Exists(nfoPath))
@@ -533,6 +600,17 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                             }
                         }
                         catch { }
+                    }
+
+                    // Also index flat video files directly in downDir (e.g. from manual downloads)
+                    foreach (var file in Directory.GetFiles(downDir))
+                    {
+                        if (file.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ||
+                            file.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                            file.EndsWith(".avi", StringComparison.OrdinalIgnoreCase))
+                        {
+                            RecordRealTitle(result, Path.GetFileNameWithoutExtension(file));
+                        }
                     }
                 }
             }
@@ -565,13 +643,25 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                         // If not a .strm dummy (e.g. .mkv/.mp4 on Google Drive or local storage), record it
                         if (!isStrm)
                         {
-                            var k1 = NormalizeKey(item.Name);
-                            if (!string.IsNullOrEmpty(k1)) result.Keys.Add(k1);
-
+                            string? yrHint = item.ProductionYear?.ToString();
+                            RecordRealTitle(result, item.Name, yrHint);
                             if (!string.IsNullOrEmpty(item.OriginalTitle))
                             {
-                                var k2 = NormalizeKey(item.OriginalTitle);
-                                if (!string.IsNullOrEmpty(k2)) result.Keys.Add(k2);
+                                RecordRealTitle(result, item.OriginalTitle, yrHint);
+                            }
+
+                            // Also record the parent folder name and filename in case Jellyfin localized/altered item.Name
+                            if (!string.IsNullOrEmpty(item.Path))
+                            {
+                                var parentDir = Path.GetDirectoryName(item.Path)?.TrimEnd('/', '\\');
+                                var parentName = !string.IsNullOrEmpty(parentDir) ? Path.GetFileName(parentDir) : "";
+                                if (!string.IsNullOrEmpty(parentName) &&
+                                    !parentDir!.Equals(downDirNorm, StringComparison.OrdinalIgnoreCase) &&
+                                    !parentName.Equals("Movies", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    RecordRealTitle(result, parentName, yrHint);
+                                }
+                                RecordRealTitle(result, Path.GetFileNameWithoutExtension(item.Path), yrHint);
                             }
 
                             if (item.ProviderIds != null)
@@ -599,6 +689,16 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
 
                                 if (!string.IsNullOrEmpty(tId)) result.StrmDirByTmdb.TryAdd(tId, strmDir);
                                 if (!string.IsNullOrEmpty(iId)) result.StrmDirByImdb.TryAdd(iId, strmDir);
+
+                                var dirName = Path.GetFileName(strmDir);
+                                var (_, dBase, dYear) = CleanMovieTitle(dirName);
+                                var normB = NormalizeKey(dBase);
+                                if (!string.IsNullOrEmpty(normB))
+                                {
+                                    string tyKey = !string.IsNullOrEmpty(dYear) ? $"{normB}_{dYear}" : normB;
+                                    result.StrmDirByTitleYear.TryAdd(tyKey, strmDir);
+                                }
+
                                 result.StrmInfoByDir[strmDir] = new StrmLibraryItemInfo
                                 {
                                     DirectoryPath = strmDir,
@@ -614,6 +714,61 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                 {
                     logger?.Invoke($"Library pre-scan notice: {ex.Message}", -1);
                 }
+
+                // 3. Single-level non-recursive check of other Movie library roots (e.g. /mnt/gdrive/Jellyfin/Movies).
+                // Closes the rclone move-to-cloud -> inotify removal -> FUSE scan lag window without recursive FUSE traversal.
+                try
+                {
+                    var vfMethod = _libraryManager.GetType().GetMethod("GetVirtualFolders", Type.EmptyTypes)
+                                   ?? typeof(ILibraryManager).GetMethod("GetVirtualFolders", Type.EmptyTypes);
+                    if (vfMethod != null && vfMethod.Invoke(_libraryManager, null) is System.Collections.IEnumerable vFolders)
+                    {
+                        foreach (var vf in vFolders)
+                        {
+                            if (vf == null) continue;
+                            var ctProp = vf.GetType().GetProperty("CollectionType");
+                            var locProp = vf.GetType().GetProperty("Locations");
+                            string? cType = ctProp?.GetValue(vf)?.ToString();
+                            if (!string.IsNullOrEmpty(cType) &&
+                                !cType.Equals("movies", StringComparison.OrdinalIgnoreCase) &&
+                                !cType.Equals("mixed", StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+
+                            if (locProp?.GetValue(vf) is IEnumerable<string> locs)
+                            {
+                                foreach (var loc in locs)
+                                {
+                                    if (string.IsNullOrWhiteSpace(loc)) continue;
+                                    string locNorm = loc.TrimEnd('/', '\\');
+                                    if (locNorm.Equals(downDirNorm, StringComparison.OrdinalIgnoreCase)) continue;
+                                    if (!Directory.Exists(loc)) continue;
+
+                                    try
+                                    {
+                                        foreach (var entry in Directory.EnumerateFileSystemEntries(loc))
+                                        {
+                                            var entryName = Path.GetFileName(entry);
+                                            if (string.IsNullOrWhiteSpace(entryName) || entryName.StartsWith(".")) continue;
+                                            if (entryName.EndsWith(".part", StringComparison.OrdinalIgnoreCase) ||
+                                                entryName.EndsWith(".strm", StringComparison.OrdinalIgnoreCase)) continue;
+                                            if (entryName.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ||
+                                                entryName.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                                                entryName.EndsWith(".avi", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                entryName = Path.GetFileNameWithoutExtension(entryName);
+                                            }
+                                            RecordRealTitle(result, entryName);
+                                        }
+                                    }
+                                    catch { }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
             }
 
             return result;
@@ -799,18 +954,32 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
 
             // Load existing library items upfront so startup sweep and topic matching respect Jellyfin DB ProviderIds
             var realLibrary = LoadRealLibraryMedia(downDir, logger);
-            
-            // Delete previously scraped movies that belong to deselected languages
+            var seenStrmKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Startup sweep: prune deselected languages, blocklisted items, CAM/HDTS prints,
+            // and duplicate .strm folders for movies already downloaded in the library
             var dirs = Directory.GetDirectories(downDir);
             foreach (var dir in dirs)
             {
                 var dName = Path.GetFileName(dir);
+                bool hasRealVideo = false;
+                try
+                {
+                    hasRealVideo = Directory.GetFiles(dir, "*.*", SearchOption.AllDirectories).Any(f =>
+                        f.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ||
+                        f.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                        f.EndsWith(".avi", StringComparison.OrdinalIgnoreCase));
+                }
+                catch { }
+                if (hasRealVideo) continue;
+
                 if (Directory.GetFiles(dir, "*.strm", SearchOption.AllDirectories).Any())
                 {
-                    // Check if this movie matches any of the active languages or is in the blocklist
+                    // Check if this movie matches any of the active languages, is blocklisted, or duplicates a real library movie
                     var (dFull, dBase, dYear) = CleanMovieTitle(dName);
                     var blocklist = Plugin.Instance?.Configuration?.Blocklist ?? Array.Empty<string>();
                     string? diskTmdbId = null;
+                    string? diskImdbId = null;
                     var nfoPath = Path.Combine(dir, "movie.nfo");
                     if (File.Exists(nfoPath))
                     {
@@ -819,12 +988,28 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                             var nfoTxt = File.ReadAllText(nfoPath);
                             var tm = Regex.Match(nfoTxt, @"<tmdbid>(\d+)</tmdbid>", RegexOptions.IgnoreCase);
                             if (tm.Success) diskTmdbId = tm.Groups[1].Value;
+                            var im = Regex.Match(nfoTxt, @"<imdbid>(tt\d+)</imdbid>", RegexOptions.IgnoreCase);
+                            if (im.Success) diskImdbId = im.Groups[1].Value;
                         }
                         catch { }
                     }
                     realLibrary.StrmInfoByDir.TryGetValue(dir, out var jfStrmInfo);
                     string? effectiveTmdbId = !string.IsNullOrEmpty(jfStrmInfo?.TmdbId) ? jfStrmInfo.TmdbId : diskTmdbId;
+                    string? effectiveImdbId = !string.IsNullOrEmpty(jfStrmInfo?.ImdbId) ? jfStrmInfo.ImdbId : diskImdbId;
                     bool isBlocked = IsBlocklisted(dFull, dBase, effectiveTmdbId, blocklist);
+                    bool isDuplicateOfLibrary = IsAlreadyInLibrary(realLibrary, dBase, dFull, dYear, effectiveTmdbId, effectiveImdbId);
+
+                    // Also detect duplicate .strm folders in downDir for the exact same movie
+                    bool isDuplicateStrm = false;
+                    if (!isDuplicateOfLibrary)
+                    {
+                        string normB = NormalizeKey(dBase);
+                        string tyKey = !string.IsNullOrEmpty(dYear) && !string.IsNullOrEmpty(normB) ? $"ty:{normB}_{dYear}" : "";
+                        if (!string.IsNullOrEmpty(effectiveTmdbId) && !seenStrmKeys.Add($"tmdb:{effectiveTmdbId}")) isDuplicateStrm = true;
+                        else if (!string.IsNullOrEmpty(effectiveImdbId) && !seenStrmKeys.Add($"imdb:{effectiveImdbId}")) isDuplicateStrm = true;
+                        else if (!string.IsNullOrEmpty(tyKey) && !seenStrmKeys.Add(tyKey)) isDuplicateStrm = true;
+                    }
+
                     var (langs, ok, searchTmdbId, _, origLangs) = await DetectLanguageAsync(dName, "", allowedLangs, dBase, dYear);
 
                     // Check downloads.json for release languages and CAM/HDTS prints
@@ -888,7 +1073,7 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                         }
                     }
 
-                    if (isDeselectedLanguage || isBlocked || isCam)
+                    if (isDeselectedLanguage || isBlocked || isCam || isDuplicateOfLibrary || isDuplicateStrm)
                     {
                         try
                         {
@@ -910,6 +1095,10 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                             if (Directory.Exists(dir))
                             {
                                 Directory.Delete(dir, true);
+                            }
+                            if (isDuplicateOfLibrary || isDuplicateStrm)
+                            {
+                                logger?.Invoke($"Removed duplicate .strm folder: {dName} (already downloaded in library)", -1);
                             }
                         }
                         catch { }
@@ -989,6 +1178,7 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
 
             int newMovies = 0;
             int processedTasks = 0;
+            var dirResolveLock = new object();
             var options = new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = ct };
             
             await Parallel.ForEachAsync(tasksList, options, async (task, tct) =>
@@ -1056,55 +1246,70 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                     magnets = goodMagnets;
 
                     // Prevent duplicate entries: skip if already downloaded anywhere in the Jellyfin library
-                    if (!string.IsNullOrEmpty(tmdbId) && realLibrary.TmdbIds.Contains(tmdbId))
+                    if (IsAlreadyInLibrary(realLibrary, baseN, full, yearStr, tmdbId, imdbId))
                     {
-                        logger?.Invoke($"Skipped {full} (TMDB ID {tmdbId} already downloaded in library)", -1);
-                        return;
-                    }
-                    if (!string.IsNullOrEmpty(imdbId) && realLibrary.ImdbIds.Contains(imdbId))
-                    {
-                        logger?.Invoke($"Skipped {full} (IMDb ID {imdbId} already downloaded in library)", -1);
+                        string reason = !string.IsNullOrEmpty(tmdbId) && realLibrary.TmdbIds.Contains(tmdbId)
+                            ? $"TMDB ID {tmdbId} already downloaded in library"
+                            : (!string.IsNullOrEmpty(imdbId) && realLibrary.ImdbIds.Contains(imdbId)
+                                ? $"IMDb ID {imdbId} already downloaded in library"
+                                : "Already in library");
+                        logger?.Invoke($"Skipped {full} ({reason})", -1);
                         return;
                     }
 
                     var normKey = NormalizeKey(baseN);
-                    var normFullKey = NormalizeKey(full);
-                    if (realLibrary.Keys.Contains(normKey) || realLibrary.Keys.Contains(normFullKey))
-                    {
-                        logger?.Invoke($"Skipped {full} (Already in library)", -1);
-                        return;
-                    }
+                    string tyKey = !string.IsNullOrEmpty(yearStr) && !string.IsNullOrEmpty(normKey) ? $"{normKey}_{yearStr}" : normKey;
 
                     string mDir = Path.Combine(downDir, full);
-                    if (!Directory.Exists(mDir))
+                    lock (dirResolveLock)
                     {
-                        // First check Jellyfin's live ProviderIds (covers manual Identify in UI when SaveLocalMetadata is false)
-                        if (!string.IsNullOrEmpty(tmdbId) && realLibrary.StrmDirByTmdb.TryGetValue(tmdbId, out var jfTmdbDir) && Directory.Exists(jfTmdbDir))
+                        if (!Directory.Exists(mDir))
                         {
-                            mDir = jfTmdbDir;
-                        }
-                        else if (!string.IsNullOrEmpty(imdbId) && realLibrary.StrmDirByImdb.TryGetValue(imdbId, out var jfImdbDir) && Directory.Exists(jfImdbDir))
-                        {
-                            mDir = jfImdbDir;
-                        }
-                        else
-                        {
-                            var matchDir = Directory.GetDirectories(downDir).FirstOrDefault(d => {
-                                var nfoPath = Path.Combine(d, "movie.nfo");
-                                if (File.Exists(nfoPath))
-                                {
-                                    try
+                            // First check Jellyfin's live ProviderIds and in-run directory registry (covers parallel tasks & manual Identify in UI)
+                            if (!string.IsNullOrEmpty(tmdbId) && realLibrary.StrmDirByTmdb.TryGetValue(tmdbId, out var jfTmdbDir) && (Directory.Exists(jfTmdbDir) || realLibrary.StrmDirByTmdb.ContainsKey(tmdbId)))
+                            {
+                                mDir = jfTmdbDir;
+                            }
+                            else if (!string.IsNullOrEmpty(imdbId) && realLibrary.StrmDirByImdb.TryGetValue(imdbId, out var jfImdbDir) && (Directory.Exists(jfImdbDir) || realLibrary.StrmDirByImdb.ContainsKey(imdbId)))
+                            {
+                                mDir = jfImdbDir;
+                            }
+                            else if (!string.IsNullOrEmpty(tyKey) && realLibrary.StrmDirByTitleYear.TryGetValue(tyKey, out var tyDir))
+                            {
+                                mDir = tyDir;
+                            }
+                            else
+                            {
+                                var matchDir = Directory.GetDirectories(downDir).FirstOrDefault(d => {
+                                    var nfoPath = Path.Combine(d, "movie.nfo");
+                                    if (File.Exists(nfoPath))
                                     {
-                                        var txt = File.ReadAllText(nfoPath);
-                                        if (!string.IsNullOrEmpty(tmdbId) && txt.Contains($"<tmdbid>{tmdbId}</tmdbid>")) return true;
-                                        if (!string.IsNullOrEmpty(imdbId) && txt.Contains($"<imdbid>{imdbId}</imdbid>")) return true;
+                                        try
+                                        {
+                                            var txt = File.ReadAllText(nfoPath);
+                                            if (!string.IsNullOrEmpty(tmdbId) && txt.Contains($"<tmdbid>{tmdbId}</tmdbid>")) return true;
+                                            if (!string.IsNullOrEmpty(imdbId) && txt.Contains($"<imdbid>{imdbId}</imdbid>")) return true;
+                                        }
+                                        catch { }
                                     }
-                                    catch { }
-                                }
-                                return false;
-                            });
-                            if (matchDir != null) mDir = matchDir;
+
+                                    var dTitle = Path.GetFileName(d);
+                                    var (_, dB, dY) = CleanMovieTitle(dTitle);
+                                    if (!string.IsNullOrEmpty(normKey) && NormalizeKey(dB) == normKey &&
+                                        (string.IsNullOrEmpty(yearStr) || string.IsNullOrEmpty(dY) || dY == yearStr))
+                                    {
+                                        return true;
+                                    }
+                                    return false;
+                                });
+                                if (matchDir != null) mDir = matchDir;
+                            }
                         }
+
+                        // Register resolved directory immediately so parallel tasks for the same movie merge into the exact same folder
+                        if (!string.IsNullOrEmpty(tmdbId)) realLibrary.StrmDirByTmdb.TryAdd(tmdbId, mDir);
+                        if (!string.IsNullOrEmpty(imdbId)) realLibrary.StrmDirByImdb.TryAdd(imdbId, mDir);
+                        if (!string.IsNullOrEmpty(tyKey)) realLibrary.StrmDirByTitleYear.TryAdd(tyKey, mDir);
                     }
                     
                     // Synchronize per-movie directory to safely merge multi-language releases without race conditions

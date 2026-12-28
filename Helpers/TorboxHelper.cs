@@ -53,7 +53,8 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
 
                 if (!root.TryGetProperty("success", out var successProp) || !successProp.GetBoolean())
                 {
-                    return new TorboxResult { Error = $"Failed to add torrent - {root.GetProperty("detail").GetString()}" };
+                    string detail = root.TryGetProperty("detail", out var detProp) ? (detProp.GetString() ?? content) : content;
+                    return new TorboxResult { Error = $"Failed to add torrent - {detail}" };
                 }
 
                 var torrentId = root.GetProperty("data").GetProperty("torrent_id").GetInt32();
@@ -87,7 +88,7 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
                                     string idStr = t.TryGetProperty("id", out var idProp) ? idProp.ToString() : "";
                                     string hashStr = t.TryGetProperty("hash", out var hashProp) ? hashProp.GetString() : "";
 
-                                    if (idStr == torrentId.ToString() || (hashStr != null && magnetUri.Contains(hashStr)))
+                                    if (idStr == torrentId.ToString() || (!string.IsNullOrEmpty(hashStr) && magnetUri.Contains(hashStr, StringComparison.OrdinalIgnoreCase)))
                                     {
                                         string state = t.TryGetProperty("download_state", out var stateProp) ? stateProp.GetString() : "";
                                         if (state == "completed" || state == "cached")
@@ -162,7 +163,8 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
 
                 if (!dlRoot.TryGetProperty("success", out var dlSuccess) || !dlSuccess.GetBoolean())
                 {
-                    return new TorboxResult { Error = $"Request DL failed - {dlRoot.GetProperty("detail").GetString()}" };
+                    string dlDetail = dlRoot.TryGetProperty("detail", out var dlDetProp) ? (dlDetProp.GetString() ?? dlContent) : dlContent;
+                    return new TorboxResult { Error = $"Request DL failed - {dlDetail}" };
                 }
 
                 string downloadUrl = dlRoot.GetProperty("data").GetString();

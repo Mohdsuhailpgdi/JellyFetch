@@ -233,7 +233,7 @@ namespace Jellyfin.Plugin.JellyFetch.Helpers
             var delArr = new List<object>();
             if (!string.IsNullOrEmpty(folderId) && folderId != "null" && folderId != "None")
             {
-                if (int.TryParse(folderId, out int fid))
+                if (long.TryParse(folderId, out long fid))
                 {
                     delArr.Add(new { type = "folder", id = fid });
                 }
